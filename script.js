@@ -1,1697 +1,420 @@
-/* =========================================================
-   1. CONFIGURATION AND RULE ASSUMPTIONS
-========================================================= */
+'use strict';
+/* ================= ENGINE (no DOM access) ================= */
+const SUITS = ['H', 'D', 'C', 'S'];
+const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+const SYM = { H: '♥', D: '♦', C: '♣', S: '♠' };
+const SUIT_NAME = { H: 'Hearts', D: 'Diamonds', C: 'Clubs', S: 'Spades' };
+const RANK_NAME = { A: 'Ace', J: 'Jack', Q: 'Queen', K: 'King', JOKER: 'Joker' };
+const TARGET = 2100;
+const CARDS = {};          // immutable registry: id -> {id, suit, rank}
+let G = null;              // single source of truth
 
-const CONFIG = {
-    targetScore: 2100,
-    initialHandSize: 11,
-    stashSize: 11,
-    numberOfDecks: 2,
-    jokersPerDeck: 2,
-    minimumBuracoSize: 7,
-
-    wildRanks: ["2"],
-
-    // Discard pickup requires immediate use of the top card.
-    requireImmediateDiscardUse: true,
-
-    // Take stash immediately after emptying the initial hand.
-    automaticStash: true,
-
-    // Ending requires a completed Buraco and an empty hand and stash.
-    requireBuracoToEnd: true,
-
-    // Scoring assumptions.
-    cleanBuracoBonus: 500,
-    dirtyBuracoBonus: 300,
-    goingOutBonus: 0,
-
-    // Aces are high only: 10-J-Q-K-A.
-    aceHighOnly: true,
-
-    // Maximum one wild card per two natural cards.
-    wildRatio: 2,
-
-    // A player unable to draw or legally pick up the discard pile
-    // passes. Two consecutive blocked turns end the round.
-    blockedTurnsToEnd: 2,
-
-    cardValues: {
-        "3": 5, "4": 5, "5": 5, "6": 5, "7": 5,
-        "8": 10, "9": 10, "10": 10,
-        "J": 10, "Q": 10, "K": 10,
-        "A": 20, "2": 20, "JOKER": 50
-    }
-};
-
-
-/* =========================================================
-   2. CONSTANTS AND HELPERS
-========================================================= */
-
-const SUITS = ["hearts", "diamonds", "clubs", "spades"];
-
-const SUIT_SYMBOLS = {
-    hearts: "♥",
-    diamonds: "♦",
-    clubs: "♣",
-    spades: "♠"
-};
-
-const RANKS = [
-    "3", "4", "5", "6", "7", "8",
-    "9", "10", "J", "Q", "K", "A", "2"
-];
-
-const RANK_VALUES = {
-    "3": 3, "4": 4, "5": 5, "6": 6,
-    "7": 7, "8": 8, "9": 9, "10": 10,
-    "J": 11, "Q": 12, "K": 13, "A": 14,
-    "2": 15
-};
-
-const $ = id => document.getElementById(id);
-
-const shuffle = array => {
-    const result = [...array];
-
-    for (let i = result.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [result[i], result[j]] = [result[j], result[i]];
-    }
-
-    return result;
-};
-
-const cardValue = card => CONFIG.cardValues[card.rank] || 0;
-
-const isWild = card =>
-    card.type === "joker" || CONFIG.wildRanks.includes(card.rank);
-
-const playerName = index => `Player ${index + 1}`;
-
-const otherPlayer = index => 1 - index;
-
-const clone = value => structuredClone(value);
-
-const setMessage = (message, type = "status") => {
-    const status = $("status-message");
-    const error = $("error-message");
-    const success = $("success-message");
-
-    error.hidden = true;
-    success.hidden = true;
-
-    if (type === "error") {
-        error.textContent = message;
-        error.hidden = false;
-    } else if (type === "success") {
-        success.textContent = message;
-        success.hidden = false;
-    } else {
-        status.textContent = message;
-    }
-};
-
-const clearMessages = () => {
-    $("error-message").hidden = true;
-    $("success-message").hidden = true;
-};
-
-const showOverlay = id => {
-    $(id).hidden = false;
-};
-
-const hideOverlay = id => {
-    $(id).hidden = true;
-};
-
-const announce = message => {
-    $("status-message").textContent = message;
-};
-
-
-/* =========================================================
-   3. CENTRALIZED GAME STATE
-========================================================= */
-
-const game = {
-    players: [
-        {
-            name: "Player 1",
-            hand: [],
-            stash: [],
-            stashTaken: false,
-            melds: [],
-            score: 0
-        },
-        {
-            name: "Player 2",
-            hand: [],
-            stash: [],
-            stashTaken: false,
-            melds: [],
-            score: 0
-        }
-    ],
-
-    drawPile: [],
-    discardPile: [],
-
-    currentPlayer: 0,
-    round: 1,
-
-    phase: "idle",
-    hasDrawn: false,
-
-    selectedCards: [],
-    selectedMeld: null,
-
-    blockedTurns: 0,
-
-    roundStatus: "not-started",
-    gameStatus: "not-started",
-
-    roundResults: null
-};
-
-
-/* =========================================================
-   4. DECK CREATION AND SHUFFLING
-========================================================= */
+const pname = i => `Player ${i + 1}`;
+const isWild = c => c.rank === '2' || c.rank === 'JOKER';
+const rankPos = r => (r === 'A' ? 1 : r === 'J' ? 11 : r === 'Q' ? 12 : r === 'K' ? 13 : +r);
+const posRank = p => (p === 1 || p === 14 ? 'A' : p === 11 ? 'J' : p === 12 ? 'Q' : p === 13 ? 'K' : String(p));
+const cardName = c => (c.rank === 'JOKER' ? 'Joker' : `${RANK_NAME[c.rank] || c.rank} of ${SUIT_NAME[c.suit]}`);
+function cardPoints(c) {
+  if (c.rank === 'JOKER') return 50;
+  if (c.rank === '2' || c.rank === 'A') return 20;
+  return rankPos(c.rank) >= 8 ? 10 : 5;
+}
 
 function createDeck() {
-    const deck = [];
-    let id = 0;
+  const ids = [];
+  for (let d = 1; d <= 2; d++) {
+    for (const s of SUITS) for (const r of RANKS) { const id = `d${d}-${s}-${r}`; CARDS[id] = { id, suit: s, rank: r }; ids.push(id); }
+    for (let j = 1; j <= 2; j++) { const id = `d${d}-JK-${j}`; CARDS[id] = { id, suit: null, rank: 'JOKER' }; ids.push(id); }
+  }
+  return ids;
+}
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+const me = () => G.players[G.currentPlayer];
+function res(ok, message) { G.message = message; return { ok, message }; }
+const fail = reason => ({ ok: false, reason });
 
-    for (let d = 0; d < CONFIG.numberOfDecks; d++) {
-
-        for (const suit of SUITS) {
-            for (const rank of RANKS) {
-
-                deck.push({
-                    id: `card-${id++}`,
-                    deck: d,
-                    rank,
-                    suit,
-                    type: "standard",
-                    wild: CONFIG.wildRanks.includes(rank)
-                });
-
-            }
-        }
-
-        for (let j = 0; j < CONFIG.jokersPerDeck; j++) {
-            deck.push({
-                id: `card-${id++}`,
-                deck: d,
-                rank: "JOKER",
-                suit: null,
-                type: "joker",
-                wild: true
-            });
-        }
+/* ---------- meld solving ---------- */
+function solveSet(cards) {
+  const nat = cards.filter(c => !isWild(c)), wild = cards.length - nat.length;
+  if (nat.length < 2) return fail('A meld needs at least two natural cards.');
+  if (nat.some(c => c.rank !== nat[0].rank)) return fail('A set needs natural cards of the same rank.');
+  if (wild * 2 > nat.length) return fail('Too many wild cards: at most one wild per two natural cards.');
+  const slots = [...nat, ...cards.filter(isWild)].map(c => ({ id: c.id, as: nat[0].rank, wild: isWild(c) }));
+  return { ok: true, kind: 'set', suit: null, rank: nat[0].rank, slots };
+}
+function solveSequence(cards) {
+  const others = cards.filter(c => !isWild(c));
+  if (others.length < 1) return fail('A meld needs at least two natural cards.');
+  const suit = others[0].suit;
+  if (others.some(c => c.suit !== suit)) return fail('A sequence needs natural cards of one suit.');
+  const twos = cards.filter(c => c.rank === '2' && c.suit === suit);
+  const rest = cards.filter(c => isWild(c));
+  let reason = 'These cards do not form a valid sequence.';
+  for (const useTwo of twos.length ? [true, false] : [false]) {
+    for (const high of [false, true]) {
+      const nat = others.map(c => ({ c, p: c.rank === 'A' && high ? 14 : rankPos(c.rank) }));
+      let wilds = rest.slice();
+      if (useTwo) { nat.push({ c: twos[0], p: 2 }); wilds = wilds.filter(c => c !== twos[0]); }
+      const ps = nat.map(n => n.p);
+      if (new Set(ps).size !== ps.length) { reason = 'A sequence cannot repeat a rank.'; continue; }
+      if (nat.length < 2) { reason = 'A meld needs at least two natural cards.'; continue; }
+      if (wilds.length * 2 > nat.length) { reason = 'Too many wild cards: at most one wild per two natural cards.'; continue; }
+      const lo = Math.min(...ps), hi = Math.max(...ps), max = high ? 14 : 13;
+      const gaps = hi - lo + 1 - nat.length;
+      if (wilds.length < gaps) { reason = 'The gaps in this sequence cannot be filled.'; continue; }
+      const extra = wilds.length - gaps, up = Math.min(extra, max - hi), down = extra - up;
+      if (lo - down < 1) { reason = 'A sequence cannot wrap around or run past the ace.'; continue; }
+      const at = new Map(nat.map(n => [n.p, n.c])), slots = [];
+      for (let p = lo - down; p <= hi + up; p++) {
+        const c = at.get(p) || wilds.shift();
+        slots.push({ id: c.id, as: posRank(p), wild: !at.has(p) });
+      }
+      return { ok: true, kind: 'sequence', suit, rank: null, slots };
     }
-
-    return shuffle(deck);
+  }
+  return fail(reason);
+}
+function solveMeld(cards, kind) {
+  if (kind === 'set') return solveSet(cards);
+  if (kind === 'sequence') return solveSequence(cards);
+  const s = solveSet(cards); if (s.ok) return s;
+  const q = solveSequence(cards); if (q.ok) return q;
+  const nat = cards.filter(c => !isWild(c));
+  return new Set(nat.map(c => c.rank)).size <= 1 ? s : q;
+}
+const ownsSet = (pi, rank) => G.players[pi].melds.some(id => G.melds[id].kind === 'set' && G.melds[id].rank === rank);
+function validNew(cards, pi) {
+  const s = solveMeld(cards);
+  return s.ok && !(s.kind === 'set' && ownsSet(pi, s.rank));
+}
+function canUseTop(pi, topId) {
+  const p = G.players[pi], top = CARDS[topId];
+  for (const mid of p.melds) {
+    const m = G.melds[mid];
+    if (solveMeld([...m.slots.map(s => CARDS[s.id]), top], m.kind).ok) return true;
+  }
+  const h = p.hand.map(i => CARDS[i]);
+  for (let i = 0; i < h.length; i++) for (let j = i + 1; j < h.length; j++) {
+    if (validNew([top, h[i], h[j]], pi)) return true;
+    for (let k = j + 1; k < h.length; k++) if (validNew([top, h[i], h[j], h[k]], pi)) return true;
+  }
+  return false;
 }
 
-
-/* =========================================================
-   5. DEALING AND ROUND INITIALIZATION
-========================================================= */
-
-function initializeRound(preserveScores = true) {
-
-    const scores = preserveScores
-        ? game.players.map(player => player.score)
-        : [0, 0];
-
-    game.players = [
-        {
-            name: "Player 1",
-            hand: [],
-            stash: [],
-            stashTaken: false,
-            melds: [],
-            score: scores[0]
-        },
-        {
-            name: "Player 2",
-            hand: [],
-            stash: [],
-            stashTaken: false,
-            melds: [],
-            score: scores[1]
-        }
-    ];
-
-    game.drawPile = createDeck();
-    game.discardPile = [];
-
-    game.currentPlayer = 0;
-    game.hasDrawn = false;
-    game.selectedCards = [];
-    game.selectedMeld = null;
-    game.blockedTurns = 0;
-
-    game.roundStatus = "playing";
-    game.gameStatus = "playing";
-    game.roundResults = null;
-
-    // Deal 11 cards to each player.
-    for (let i = 0; i < CONFIG.initialHandSize; i++) {
-        game.players[0].hand.push(game.drawPile.pop());
-        game.players[1].hand.push(game.drawPile.pop());
-    }
-
-    // Prepare separate hidden stashes.
-    for (let i = 0; i < CONFIG.stashSize; i++) {
-        game.players[0].stash.push(game.drawPile.pop());
-        game.players[1].stash.push(game.drawPile.pop());
-    }
-
-    // Initial discard.
-    game.discardPile.push(game.drawPile.pop());
-
-    // Player 1 must explicitly reveal their hand.
-    game.phase = "handoff";
-
-    renderAll();
-    hidePrivateInformation();
-    showPassScreen();
-
-    setMessage("A new round is ready.");
+/* ---------- setup & rounds ---------- */
+const newPlayer = total => ({ hand: [], stash: [], stashTaken: false, melds: [], total });
+function newGame() {
+  G = { status: 'inRound', round: 0, startingPlayer: 1, currentPlayer: 0, phase: 'handover',
+    drawPile: [], discardPile: [], players: [newPlayer(0), newPlayer(0)], melds: {}, nextMeldId: 1,
+    turn: { mustUse: null }, roundResult: null, winner: null, message: '' };
+  startRound();
+}
+function startRound() {
+  const deck = shuffle(createDeck());
+  G.round++; G.startingPlayer = 1 - G.startingPlayer; G.currentPlayer = G.startingPlayer;
+  G.players = G.players.map(p => newPlayer(p.total));
+  G.players.forEach(p => { p.hand = deck.splice(0, 11); p.stash = deck.splice(0, 11); });
+  G.drawPile = deck; G.discardPile = []; G.melds = {}; G.roundResult = null;
+  G.turn = { mustUse: null }; G.phase = 'handover'; G.status = 'inRound';
+  return res(true, `Round ${G.round} begins. ${pname(G.currentPlayer)} goes first.`);
+}
+function nextRound() {
+  if (!G || G.status !== 'roundEnd') return res(false, 'The round is still in progress.');
+  return startRound();
+}
+function revealHand() {
+  if (!G || G.status !== 'inRound' || G.phase !== 'handover') return res(false, 'Nothing to reveal.');
+  G.phase = 'draw';
+  const top = G.discardPile.at(-1);
+  if (!G.drawPile.length && !(top && canUseTop(G.currentPlayer, top))) {
+    endRound(null);
+    return res(true, 'The draw pile is empty and the discard pile cannot be taken, so the round ends.');
+  }
+  return res(true, `${pname(G.currentPlayer)}: draw a card or take the discard pile.`);
 }
 
-
-/* =========================================================
-   6. CARD VALIDATION HELPERS
-========================================================= */
-
-function countWild(cards) {
-    return cards.filter(isWild).length;
+/* ---------- turn actions (all validate; return {ok, message}) ---------- */
+function guard(phase) {
+  if (!G || G.status !== 'inRound') return 'The round is not in progress.';
+  if (G.phase === 'handover') return 'Reveal your hand first.';
+  if (phase && G.phase !== phase) return phase === 'draw' ? 'You have already drawn this turn.' : 'Draw a card or take the discard pile first.';
+  return null;
 }
-
-function countNatural(cards) {
-    return cards.length - countWild(cards);
+function checkHandIds(ids) {
+  if (!Array.isArray(ids) || !ids.length) return 'Select at least one card first.';
+  if (new Set(ids).size !== ids.length) return 'Duplicate cards selected.';
+  if (ids.some(id => !me().hand.includes(id))) return 'Those cards are not in your hand.';
+  return null;
 }
-
-function validateWildRatio(cards) {
-    const natural = countNatural(cards);
-    const wild = countWild(cards);
-
-    return wild === 0 || (
-        natural >= 2 &&
-        wild <= Math.floor(natural / CONFIG.wildRatio)
-    );
-}
-
-function validateUniqueCards(cards) {
-    return new Set(cards.map(card => card.id)).size === cards.length;
-}
-
-function canUseCards(player, cards) {
-    return cards.length > 0 &&
-        cards.every(card =>
-            player.hand.some(handCard => handCard.id === card.id)
-        ) &&
-        validateUniqueCards(cards);
-}
-
-
-/* =========================================================
-   7. MELD VALIDATION
-========================================================= */
-
-function validateSequence(cards) {
-
-    if (cards.length < 3) {
-        return {
-            valid: false,
-            reason: "A sequence needs at least three cards."
-        };
-    }
-
-    const natural = cards.filter(card => !isWild(card));
-
-    if (natural.length < 2) {
-        return {
-            valid: false,
-            reason: "A sequence needs at least two natural cards."
-        };
-    }
-
-    if (!validateWildRatio(cards)) {
-        return {
-            valid: false,
-            reason: "Too many wild cards. Maximum one wild per two natural cards."
-        };
-    }
-
-    const suit = natural[0].suit;
-
-    if (natural.some(card => card.suit !== suit)) {
-        return {
-            valid: false,
-            reason: "All natural cards in a sequence must have the same suit."
-        };
-    }
-
-    const values = natural.map(card => RANK_VALUES[card.rank]).sort((a, b) => a - b);
-
-    if (new Set(values).size !== values.length) {
-        return {
-            valid: false,
-            reason: "A sequence cannot contain duplicate natural ranks."
-        };
-    }
-
-    // Wild cards fill missing positions in the sequence.
-    const gaps = values[values.length - 1] - values[0] + 1 - values.length;
-
-    if (gaps > countWild(cards)) {
-        return {
-            valid: false,
-            reason: "There are not enough wild cards to fill the sequence gaps."
-        };
-    }
-
-    // No wild card may be used beyond the sequence's natural boundaries.
-    const totalSpan = values[values.length - 1] - values[0] + 1;
-
-    if (totalSpan !== cards.length && gaps < countWild(cards)) {
-        return {
-            valid: false,
-            reason: "Wild cards must fill missing positions between natural cards."
-        };
-    }
-
-    return { valid: true };
-}
-
-
-function validateSet(cards) {
-
-    if (cards.length < 3) {
-        return {
-            valid: false,
-            reason: "A set needs at least three cards."
-        };
-    }
-
-    const natural = cards.filter(card => !isWild(card));
-
-    if (natural.length < 2) {
-        return {
-            valid: false,
-            reason: "A set needs at least two natural cards."
-        };
-    }
-
-    if (!validateWildRatio(cards)) {
-        return {
-            valid: false,
-            reason: "Too many wild cards. Maximum one wild per two natural cards."
-        };
-    }
-
-    if (natural.some(card => card.rank !== natural[0].rank)) {
-        return {
-            valid: false,
-            reason: "All natural cards in a set must have the same rank."
-        };
-    }
-
-    if (natural.length > 4) {
-        return {
-            valid: false,
-            reason: "A set cannot contain more than four natural cards."
-        };
-    }
-
-    // Each physical deck has only one copy of a particular
-    // rank and suit. Repeated suits across different decks are valid.
-    const physicalCards = natural.map(card => `${card.deck}-${card.suit}-${card.rank}`);
-
-    if (new Set(physicalCards).size !== physicalCards.length) {
-        return {
-            valid: false,
-            reason: "Duplicate natural cards from the same deck are not allowed."
-        };
-    }
-
-    return { valid: true };
-}
-
-
-function validateMeld(cards) {
-
-    if (!validateUniqueCards(cards)) {
-        return {
-            valid: false,
-            reason: "The same card cannot appear twice."
-        };
-    }
-
-    const sequence = validateSequence(cards);
-    const set = validateSet(cards);
-
-    if (sequence.valid) return { ...sequence, type: "sequence" };
-    if (set.valid) return { ...set, type: "set" };
-
-    return {
-        valid: false,
-        reason: "These cards do not form a valid sequence or set."
-    };
-}
-
-
-/* =========================================================
-   8. MELD CREATION AND EXTENSION
-========================================================= */
-
-function createMeld(cards) {
-
-    if (!requirePlayingTurn()) return;
-
-    const player = game.players[game.currentPlayer];
-
-    if (!game.hasDrawn) {
-        setMessage("Draw before creating a meld.", "error");
-        return;
-    }
-
-    if (!canUseCards(player, cards)) {
-        setMessage("Selected cards are not available.", "error");
-        return;
-    }
-
-    const validation = validateMeld(cards);
-
-    if (!validation.valid) {
-        setMessage(validation.reason, "error");
-        return;
-    }
-
-    const meld = {
-        id: `meld-${Date.now()}-${Math.random()}`,
-        type: validation.type,
-        cards: [...cards],
-        completed: false,
-        bonusAwarded: false,
-        bonus: 0
-    };
-
-    // Commit only after validation.
-    player.hand = player.hand.filter(
-        card => !cards.some(selected => selected.id === card.id)
-    );
-
-    player.melds.push(meld);
-
-    game.selectedCards = [];
-    game.selectedMeld = null;
-
-    updateBuraco(meld);
-    checkAutomaticStash();
-
-    setMessage("Meld created successfully.", "success");
-
-    renderAll();
-}
-
-
-function extendMeld(cards, meldId) {
-
-    if (!requirePlayingTurn()) return;
-
-    const player = game.players[game.currentPlayer];
-    const meld = player.melds.find(item => item.id === meldId);
-
-    if (!meld) {
-        setMessage("Meld not found.", "error");
-        return;
-    }
-
-    if (!game.hasDrawn) {
-        setMessage("Draw before extending a meld.", "error");
-        return;
-    }
-
-    if (!canUseCards(player, cards)) {
-        setMessage("Selected cards are not available.", "error");
-        return;
-    }
-
-    const combined = [...meld.cards, ...cards];
-
-    const validation = meld.type === "sequence"
-        ? validateSequence(combined)
-        : validateSet(combined);
-
-    if (!validation.valid) {
-        setMessage(validation.reason, "error");
-        return;
-    }
-
-    // Commit after validation.
-    meld.cards = combined;
-
-    player.hand = player.hand.filter(
-        card => !cards.some(selected => selected.id === card.id)
-    );
-
-    game.selectedCards = [];
-    game.selectedMeld = null;
-
-    updateBuraco(meld);
-    checkAutomaticStash();
-
-    setMessage("Meld extended successfully.", "success");
-
-    renderAll();
-}
-
-
-function updateBuraco(meld) {
-
-    if (
-        meld.cards.length >= CONFIG.minimumBuracoSize &&
-        !meld.bonusAwarded
-    ) {
-        meld.completed = true;
-        meld.bonusAwarded = true;
-
-        const dirty = meld.cards.some(isWild);
-
-        meld.bonus = dirty
-            ? CONFIG.dirtyBuracoBonus
-            : CONFIG.cleanBuracoBonus;
-    }
-}
-
-
-/* =========================================================
-   9. TURN VALIDATION AND CARD SELECTION
-========================================================= */
-
-function requirePlayingTurn() {
-
-    if (
-        game.gameStatus !== "playing" ||
-        game.roundStatus !== "playing" ||
-        game.phase !== "playing"
-    ) {
-        setMessage("This action is not available now.", "error");
-        return false;
-    }
-
-    return true;
-}
-
-
-function toggleCardSelection(cardId) {
-
-    if (!requirePlayingTurn()) return;
-
-    const player = game.players[game.currentPlayer];
-
-    const card = player.hand.find(item => item.id === cardId);
-
-    if (!card) return;
-
-    const selected = game.selectedCards.some(
-        item => item.id === cardId
-    );
-
-    if (selected) {
-        game.selectedCards = game.selectedCards.filter(
-            item => item.id !== cardId
-        );
-    } else {
-        game.selectedCards.push(card);
-    }
-
-    renderHand();
-    renderActions();
-}
-
-
-function clearSelection() {
-    game.selectedCards = [];
-    game.selectedMeld = null;
-
-    renderHand();
-    renderActions();
-}
-
-
-/* =========================================================
-   10. DRAWING CARDS
-========================================================= */
+const removeFromHand = ids => { me().hand = me().hand.filter(id => !ids.includes(id)); };
 
 function drawFromPile() {
-
-    if (!requirePlayingTurn()) return;
-
-    if (game.hasDrawn) {
-        setMessage("You have already drawn this turn.", "error");
-        return;
-    }
-
-    if (game.drawPile.length === 0) {
-        setMessage("The draw pile is empty.", "error");
-        return;
-    }
-
-    const player = game.players[game.currentPlayer];
-
-    player.hand.push(game.drawPile.pop());
-
-    game.hasDrawn = true;
-    game.blockedTurns = 0;
-
-    setMessage("Card drawn. Select cards to play.", "success");
-
-    renderAll();
+  const e = guard('draw'); if (e) return res(false, e);
+  if (!G.drawPile.length) return res(false, 'The draw pile is empty. Take the discard pile if you can.');
+  me().hand.push(G.drawPile.pop()); G.phase = 'play';
+  return res(true, 'You drew a card. Meld if you wish, then discard to end your turn.');
 }
-
-
-/* =========================================================
-   11. DISCARD-PILE OPERATIONS
-========================================================= */
-
-function canUseTopDiscard(player) {
-
-    if (game.discardPile.length === 0) return false;
-
-    const top = game.discardPile[game.discardPile.length - 1];
-
-    // Check whether the top card can extend an existing meld.
-    for (const meld of player.melds) {
-
-        const validation = meld.type === "sequence"
-            ? validateSequence([...meld.cards, top])
-            : validateSet([...meld.cards, top]);
-
-        if (validation.valid) return true;
-    }
-
-    // Check whether the top card can form a new meld with two
-    // cards from the player's hand.
-    for (let i = 0; i < player.hand.length; i++) {
-        for (let j = i + 1; j < player.hand.length; j++) {
-
-            const combination = [
-                top,
-                player.hand[i],
-                player.hand[j]
-            ];
-
-            if (validateMeld(combination).valid) return true;
-        }
-    }
-
-    return false;
-}
-
-
 function takeDiscardPile() {
-
-    if (!requirePlayingTurn()) return;
-
-    if (game.hasDrawn) {
-        setMessage("You have already drawn this turn.", "error");
-        return;
-    }
-
-    const player = game.players[game.currentPlayer];
-
-    if (game.discardPile.length === 0) {
-        setMessage("The discard pile is empty.", "error");
-        return;
-    }
-
-    if (
-        CONFIG.requireImmediateDiscardUse &&
-        !canUseTopDiscard(player)
-    ) {
-        setMessage(
-            "You must be able to use the top discard card immediately.",
-            "error"
-        );
-        return;
-    }
-
-    // Entire discard pile moves into the hand.
-    player.hand.push(...game.discardPile);
-
-    game.discardPile = [];
-    game.hasDrawn = true;
-    game.blockedTurns = 0;
-
-    setMessage("Discard pile collected.", "success");
-
-    renderAll();
+  const e = guard('draw'); if (e) return res(false, e);
+  if (!G.discardPile.length) return res(false, 'The discard pile is empty.');
+  const top = G.discardPile.at(-1);
+  if (!canUseTop(G.currentPlayer, top)) return res(false, 'You can only take the discard pile if its top card can be used in a legal meld right now (with your hand or existing melds).');
+  me().hand.push(...G.discardPile); G.discardPile = []; G.turn.mustUse = top; G.phase = 'play';
+  return res(true, `You took the discard pile. Use the ${cardName(CARDS[top])} in a meld before discarding.`);
 }
-
-
-/* =========================================================
-   12. STASH OPERATIONS
-========================================================= */
-
-function checkAutomaticStash() {
-
-    if (!CONFIG.automaticStash) return;
-
-    const player = game.players[game.currentPlayer];
-
-    if (
-        player.hand.length === 0 &&
-        !player.stashTaken &&
-        player.stash.length > 0
-    ) {
-        takeStash();
+function afterHandChange(msg) {
+  const p = me();
+  if (p.hand.length === 0) {
+    if (!p.stashTaken) {
+      p.hand = p.stash; p.stash = []; p.stashTaken = true;
+      return res(true, `${msg} Your hand is empty, so you picked up your stash. Keep playing, then discard.`);
     }
+    endRound(G.currentPlayer);
+    return res(true, `${pname(G.currentPlayer)} went out!`);
+  }
+  return res(true, msg);
 }
-
-
-function takeStash() {
-
-    if (!requirePlayingTurn()) return;
-
-    const player = game.players[game.currentPlayer];
-
-    if (player.stashTaken) {
-        setMessage("You have already taken your stash.", "error");
-        return;
-    }
-
-    if (player.hand.length !== 0) {
-        setMessage("Your hand must be empty before taking the stash.", "error");
-        return;
-    }
-
-    if (player.stash.length === 0) {
-        setMessage("No stash is available.", "error");
-        return;
-    }
-
-    player.hand.push(...player.stash);
-
-    player.stash = [];
-    player.stashTaken = true;
-
-    game.selectedCards = [];
-
-    setMessage("Your stash has been added to your hand.", "success");
-
-    renderAll();
+function createMeld(ids) {
+  const e = guard('play'); if (e) return res(false, e);
+  const err = checkHandIds(ids); if (err) return res(false, err);
+  if (ids.length < 3) return res(false, 'A new meld needs at least three cards.');
+  const s = solveMeld(ids.map(i => CARDS[i]));
+  if (!s.ok) return res(false, s.reason);
+  if (s.kind === 'set' && ownsSet(G.currentPlayer, s.rank)) return res(false, 'You already have a set of that rank. Extend it instead.');
+  const id = 'm' + G.nextMeldId++;
+  G.melds[id] = { id, owner: G.currentPlayer, kind: s.kind, suit: s.suit, rank: s.rank, slots: s.slots };
+  me().melds.push(id); removeFromHand(ids);
+  if (ids.includes(G.turn.mustUse)) G.turn.mustUse = null;
+  return afterHandChange('Meld created.');
 }
-
-
-/* =========================================================
-   13. DISCARDING AND TURN COMPLETION
-========================================================= */
-
-function discardSelectedCard() {
-
-    if (!requirePlayingTurn()) return;
-
-    if (!game.hasDrawn) {
-        setMessage("You must draw before discarding.", "error");
-        return;
-    }
-
-    if (game.selectedCards.length !== 1) {
-        setMessage("Select exactly one card to discard.", "error");
-        return;
-    }
-
-    const player = game.players[game.currentPlayer];
-    const card = game.selectedCards[0];
-
-    if (!player.hand.some(item => item.id === card.id)) {
-        setMessage("That card is no longer in your hand.", "error");
-        return;
-    }
-
-    player.hand = player.hand.filter(
-        item => item.id !== card.id
-    );
-
-    game.discardPile.push(card);
-    game.selectedCards = [];
-
-    // If the player empties their initial hand by discarding,
-    // the stash is collected automatically.
-    if (
-        player.hand.length === 0 &&
-        !player.stashTaken &&
-        player.stash.length > 0
-    ) {
-        takeStashAfterDiscard(player);
-    }
-
-    if (checkRoundEnd()) return;
-
-    finishTurn();
+function extendMeld(meldId, ids) {
+  const e = guard('play'); if (e) return res(false, e);
+  const m = G.melds[meldId];
+  if (!m || m.owner !== G.currentPlayer) return res(false, 'Select one of your own melds to extend.');
+  const err = checkHandIds(ids); if (err) return res(false, err);
+  const s = solveMeld([...m.slots.map(x => CARDS[x.id]), ...ids.map(i => CARDS[i])], m.kind);
+  if (!s.ok) return res(false, 'Cannot extend: ' + s.reason);
+  m.slots = s.slots; removeFromHand(ids);
+  if (ids.includes(G.turn.mustUse)) G.turn.mustUse = null;
+  return afterHandChange('Meld extended.');
 }
-
-
-function takeStashAfterDiscard(player) {
-
-    player.hand.push(...player.stash);
-    player.stash = [];
-    player.stashTaken = true;
+function discard(cardId) {
+  const e = guard('play'); if (e) return res(false, e);
+  if (!cardId || !me().hand.includes(cardId)) return res(false, 'Select exactly one card from your hand to discard.');
+  if (G.turn.mustUse) return res(false, 'You must use the discard pile\'s top card in a meld before discarding.');
+  removeFromHand([cardId]); G.discardPile.push(cardId);
+  const who = G.currentPlayer, p = me(), name = cardName(CARDS[cardId]);
+  if (p.hand.length === 0) {
+    if (p.stashTaken) { endRound(who); return res(true, `${pname(who)} discarded the ${name} and went out!`); }
+    p.hand = p.stash; p.stash = []; p.stashTaken = true;
+    endTurn();
+    return res(true, `${pname(who)} discarded the ${name} and picked up their stash.`);
+  }
+  endTurn();
+  return res(true, `${pname(who)} discarded the ${name}.`);
 }
+function endTurn() { G.currentPlayer = 1 - G.currentPlayer; G.phase = 'handover'; G.turn = { mustUse: null }; }
 
-
-function finishTurn() {
-
-    game.currentPlayer = otherPlayer(game.currentPlayer);
-
-    game.hasDrawn = false;
-    game.selectedCards = [];
-    game.selectedMeld = null;
-
-    game.phase = "handoff";
-
-    hidePrivateInformation();
-
-    renderAll();
-    showPassScreen();
-
-    setMessage(
-        `${playerName(game.currentPlayer)} should receive the device.`
-    );
-}
-
-
-/* =========================================================
-   14. BLOCKED TURNS AND EMPTY DRAW PILE
-========================================================= */
-
-function handleEmptyDrawPile() {
-
-    if (game.drawPile.length > 0) return false;
-
-    const player = game.players[game.currentPlayer];
-
-    if (canUseTopDiscard(player)) {
-        return false;
-    }
-
-    game.blockedTurns++;
-
-    if (game.blockedTurns >= CONFIG.blockedTurnsToEnd) {
-        endRound();
-        return true;
-    }
-
-    // No legal draw or pickup: pass to the other player.
-    setMessage("No legal draw is available. Turn passed.");
-
-    finishTurn();
-
-    return true;
-}
-
-
-/* =========================================================
-   15. SCORING
-========================================================= */
-
-function calculatePlayerScore(player) {
-
-    let meldPoints = 0;
-    let bonusPoints = 0;
-    let handPenalty = 0;
-    let stashPenalty = 0;
-
-    for (const meld of player.melds) {
-
-        meldPoints += meld.cards.reduce(
-            (sum, card) => sum + cardValue(card),
-            0
-        );
-
-        // Bonus is stored once when the meld reaches seven cards.
-        bonusPoints += meld.bonus || 0;
-    }
-
-    handPenalty = player.hand.reduce(
-        (sum, card) => sum + cardValue(card),
-        0
-    );
-
-    stashPenalty = player.stash.reduce(
-        (sum, card) => sum + cardValue(card),
-        0
-    );
-
-    return {
-        meldPoints,
-        bonusPoints,
-        handPenalty,
-        stashPenalty,
-        total: meldPoints + bonusPoints - handPenalty - stashPenalty
-    };
-}
-
-
-function calculateRoundResults() {
-
-    const results = game.players.map(calculatePlayerScore);
-
-    const winner = results[0].total === results[1].total
-        ? null
-        : results[0].total > results[1].total ? 0 : 1;
-
-    return {
-        players: results,
-        winner
-    };
-}
-
-
-/* =========================================================
-   16. ROUND-END DETECTION
-========================================================= */
-
-function hasCompletedBuraco(player) {
-    return player.melds.some(meld => meld.completed);
-}
-
-
-function checkRoundEnd() {
-
-    const player = game.players[game.currentPlayer];
-
-    const emptyHand = player.hand.length === 0;
-    const emptyStash = player.stash.length === 0;
-
-    const hasBuraco = hasCompletedBuraco(player);
-
-    const canFinish =
-        emptyHand &&
-        emptyStash &&
-        (!CONFIG.requireBuracoToEnd || hasBuraco);
-
-    if (canFinish) {
-        endRound();
-        return true;
-    }
-
-    return false;
-}
-
-
-function endRound() {
-
-    if (game.roundStatus !== "playing") return;
-
-    game.roundStatus = "finished";
-    game.phase = "round-end";
-
-    game.selectedCards = [];
-    game.selectedMeld = null;
-
-    game.roundResults = calculateRoundResults();
-
-    // Apply scores exactly once.
-    game.players.forEach((player, index) => {
-        player.score += game.roundResults.players[index].total;
+/* ---------- scoring ---------- */
+function endRound(out) {
+  const per = G.players.map((p, i) => {
+    let melded = 0, clean = 0, dirty = 0;
+    p.melds.forEach(mid => {
+      const m = G.melds[mid];
+      m.slots.forEach(s => { melded += cardPoints(CARDS[s.id]); });
+      if (m.slots.length >= 7) (m.slots.some(s => s.wild) ? dirty++ : clean++);
     });
+    const buraco = clean * 500 + dirty * 300, outBonus = out === i ? 100 : 0;
+    const deduct = [...p.hand, ...p.stash].reduce((a, id) => a + cardPoints(CARDS[id]), 0);
+    const round = melded + buraco + outBonus - deduct;
+    p.total += round;
+    return { melded, clean, dirty, buraco, outBonus, deduct, round, total: p.total };
+  });
+  G.roundResult = { goneOut: out, per };
+  G.phase = 'handover'; G.status = 'roundEnd';
+  const t = G.players.map(p => p.total);
+  if (Math.max(...t) >= TARGET && t[0] !== t[1]) { G.winner = t[0] > t[1] ? 0 : 1; G.status = 'gameOver'; }
+}
 
-    const gameOver = game.players.some(
-        player => player.score >= CONFIG.targetScore
-    );
+/* ---------- views (the only data the UI may read) ---------- */
+function meldView(m) {
+  const cards = m.slots.map(s => ({ ...CARDS[s.id], as: s.as, wild: s.wild }));
+  return { id: m.id, owner: m.owner, kind: m.kind, suit: m.suit, rank: m.rank, cards,
+    buraco: cards.length >= 7 ? (cards.some(c => c.wild) ? 'dirty' : 'clean') : null };
+}
+function getPublicView() {
+  return {
+    status: G.status, round: G.round, currentPlayer: G.currentPlayer, phase: G.phase,
+    drawCount: G.drawPile.length, discardCount: G.discardPile.length,
+    discardTop: G.discardPile.length ? { ...CARDS[G.discardPile.at(-1)] } : null,
+    mustUse: G.turn.mustUse, message: G.message, winner: G.winner, roundResult: G.roundResult,
+    players: G.players.map((p, i) => ({ name: pname(i), total: p.total, handCount: p.hand.length,
+      stashCount: p.stash.length, stashTaken: p.stashTaken, melds: p.melds.map(id => meldView(G.melds[id])) }))
+  };
+}
+function getPrivateView(pi) {
+  if (!G || G.status !== 'inRound' || G.phase === 'handover' || pi !== G.currentPlayer) return null;
+  const p = G.players[pi];
+  return { hand: p.hand.map(id => ({ ...CARDS[id] })), stashCount: p.stash.length, stashTaken: p.stashTaken };
+}
 
-    game.gameStatus = gameOver ? "finished" : "playing";
+/* ---------- hand arrangement (never a game action) ---------- */
+const canArrange = () => G && G.status === 'inRound' && G.phase !== 'handover';
+function reorderHand(cardId, toIndex) {
+  if (!canArrange()) return false;
+  const h = me().hand, i = h.indexOf(cardId);
+  if (i < 0) return false;
+  h.splice(i, 1); h.splice(Math.max(0, Math.min(toIndex, h.length)), 0, cardId);
+  return true;
+}
+function moveCard(cardId, delta) {
+  if (!canArrange()) return false;
+  const h = me().hand, i = h.indexOf(cardId), j = i + delta;
+  if (i < 0 || j < 0 || j >= h.length) return false;
+  [h[i], h[j]] = [h[j], h[i]]; return true;
+}
+function sortHand(mode) {
+  if (!canArrange()) return false;
+  const k = id => { const c = CARDS[id], s = c.suit ? SUITS.indexOf(c.suit) : 4, r = c.rank === 'JOKER' ? 99 : rankPos(c.rank); return mode === 'suit' ? s * 100 + r : r * 10 + s; };
+  me().hand.sort((a, b) => k(a) - k(b)); return true;
+}
 
-    hidePrivateInformation();
+/* ================= VIEW ================= */
+const $ = id => document.getElementById(id);
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid != null) e.append(kid);
+  return e;
+}
+let sel = [], selMeld = null;
 
-    renderRoundResults();
-
-    if (gameOver) {
-        renderGameOver();
-    } else {
-        showOverlay("round-end-screen");
+function cardEl(c, o = {}) {
+  const joker = c.rank === 'JOKER', red = c.suit === 'H' || c.suit === 'D';
+  const kids = joker ? [h('span', { class: 'rk' }, '★'), h('span', { class: 'st' }, 'JK')]
+    : [h('span', { class: 'rk' }, c.rank), h('span', { class: 'st' }, SYM[c.suit])];
+  if (o.as) kids.push(h('span', { class: 'as' }, '=' + o.as));
+  const cls = 'card ' + (joker ? 'joker' : red ? 'red' : 'black') + (o.selected ? ' selected' : '');
+  const name = cardName(c) + (o.as ? ` (acting as ${o.as})` : '');
+  if (o.static) return h('span', { class: cls, role: 'img', 'aria-label': name }, kids);
+  return h('button', { class: cls, type: 'button', 'aria-pressed': String(!!o.selected),
+    'aria-label': name + (o.selected ? ', selected' : ''), ...(o.props || {}) }, kids);
+}
+function meldEl(m, v) {
+  const own = m.owner === v.currentPlayer && v.status === 'inRound' && v.phase === 'play';
+  const label = (m.kind === 'set' ? `Set of ${m.rank}s` : `Sequence ${SYM[m.suit]}`) +
+    (m.buraco ? ` · ${m.buraco === 'clean' ? 'Clean' : 'Dirty'} Buraco` : '');
+  const body = [h('span', { class: 'meld-label' }, label),
+    h('span', { class: 'meld-cards' }, m.cards.map(c => cardEl(c, { static: true, as: c.wild ? c.as : null })))];
+  const cls = 'meld' + (m.buraco ? ' buraco' : '');
+  if (!own) return h('div', { class: cls, role: 'group', 'aria-label': `${label}, ${m.cards.length} cards` }, body);
+  const on = m.id === selMeld;
+  return h('button', { class: cls + ' selectable' + (on ? ' selected' : ''), type: 'button', 'aria-pressed': String(on),
+    'aria-label': `${label}, ${m.cards.length} cards. Select to extend.`,
+    onclick: () => { selMeld = on ? null : m.id; renderAll(); } }, body);
+}
+function dragProps(c) {
+  return {
+    draggable: 'true',
+    ondragstart: e => { e.dataTransfer.setData('text/plain', c.id); e.dataTransfer.effectAllowed = 'move'; },
+    ondragover: e => e.preventDefault(),
+    ondrop: e => {
+      e.preventDefault(); e.stopPropagation();
+      const p = getPrivateView(G.currentPlayer);
+      if (p) { reorderHand(e.dataTransfer.getData('text/plain'), p.hand.findIndex(x => x.id === c.id)); renderAll(); }
     }
+  };
 }
-
-
-/* =========================================================
-   17. ROUND AND GAME MANAGEMENT
-========================================================= */
-
-function nextRound() {
-
-    if (game.roundStatus !== "finished") return;
-
-    game.round++;
-    hideOverlay("round-end-screen");
-
-    initializeRound(true);
+function resultsTable(v) {
+  const rows = [['Cards melded', p => p.melded], ['Buraco bonus', p => p.buraco], ['Going-out bonus', p => p.outBonus],
+    ['Unmelded cards (deducted)', p => -p.deduct], ['Round score', p => p.round], ['Total score', p => p.total]];
+  return h('table', { class: 'results' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Score'), v.players.map(p => h('th', {}, p.name)))),
+    h('tbody', {}, rows.map(([l, f]) => h('tr', {}, h('th', { scope: 'row' }, l), v.roundResult.per.map(p => h('td', {}, String(f(p))))))));
 }
-
-
-function newGame() {
-
-    if (
-        game.roundStatus === "playing" &&
-        game.gameStatus === "playing"
-    ) {
-        const confirmed = window.confirm(
-            "Start a new game? Current scores will be lost."
-        );
-
-        if (!confirmed) return;
-    }
-
-    game.round = 1;
-
-    hideOverlay("round-end-screen");
-    hideOverlay("game-over-screen");
-    hideOverlay("rules-screen");
-
-    initializeRound(false);
+let shown = null;
+function setOverlay(id, on) {
+  const e = $(id); if (e.hidden === !on) return;
+  e.hidden = !on; if (on) e.querySelector('button').focus();
 }
-
-
-/* =========================================================
-   18. PASS-AND-PLAY PRIVACY
-========================================================= */
-
-function hidePrivateInformation() {
-
-    // Remove all previously rendered private cards.
-    $("player-hand").replaceChildren();
-
-    $("selected-count").textContent = "0 selected";
-
-    game.selectedCards = [];
-    game.selectedMeld = null;
-}
-
-
-function showPassScreen() {
-
-    $("pass-message").textContent =
-        `Give the device to ${playerName(game.currentPlayer)}.`;
-
-    showOverlay("pass-screen");
-}
-
-
-function revealNextHand() {
-
-    if (game.phase !== "handoff") return;
-
-    hideOverlay("pass-screen");
-
-    game.phase = "playing";
-
-    game.hasDrawn = false;
-    game.selectedCards = [];
-
-    renderAll();
-
-    setMessage(
-        `${playerName(game.currentPlayer)}: draw a card to begin your turn.`
-    );
-
-    $("draw-button").focus();
-}
-
-
-/* =========================================================
-   19. RENDERING: PLAYING CARDS
-========================================================= */
-
-function createCardElement(card, selectable = false) {
-
-    const element = document.createElement(
-        selectable ? "button" : "div"
-    );
-
-    element.className = "card";
-
-    if (card.suit) {
-        element.classList.add(card.suit);
-    }
-
-    if (isWild(card)) {
-        element.classList.add("wild");
-    }
-
-    if (card.type === "joker") {
-        element.classList.add("joker");
-    }
-
-    element.dataset.cardId = card.id;
-
-    if (selectable) {
-
-        element.type = "button";
-
-        element.setAttribute(
-            "aria-label",
-            card.type === "joker"
-                ? "Printed joker"
-                : `${card.rank} of ${card.suit}`
-        );
-
-        const selected = game.selectedCards.some(
-            item => item.id === card.id
-        );
-
-        if (selected) {
-            element.classList.add("selected");
-            element.setAttribute("aria-pressed", "true");
-        } else {
-            element.setAttribute("aria-pressed", "false");
-        }
-
-        element.addEventListener("click", () => {
-            toggleCardSelection(card.id);
-        });
-
-        element.addEventListener("keydown", event => {
-            if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                toggleCardSelection(card.id);
-            }
-        });
-    }
-
-    if (card.type === "joker") {
-
-        element.innerHTML = `
-            <span class="card-rank">JOKER</span>
-            <span class="card-center">★</span>
-            <span class="card-suit">★</span>
-        `;
-
-    } else {
-
-        element.innerHTML = `
-            <span class="card-rank">${card.rank}</span>
-            <span class="card-center">${SUIT_SYMBOLS[card.suit]}</span>
-            <span class="card-suit">${SUIT_SYMBOLS[card.suit]}</span>
-        `;
-    }
-
-    return element;
-}
-
-
-/* =========================================================
-   20. RENDERING: PLAYER HAND
-========================================================= */
-
-function renderHand() {
-
-    const container = $("player-hand");
-    container.replaceChildren();
-
-    if (
-        game.phase !== "playing" ||
-        game.gameStatus !== "playing"
-    ) {
-        return;
-    }
-
-    const player = game.players[game.currentPlayer];
-
-    player.hand.forEach(card => {
-        container.appendChild(createCardElement(card, true));
-    });
-
-    $("active-player-hand-count").textContent =
-        `${player.hand.length} cards`;
-
-    $("selected-count").textContent =
-        `${game.selectedCards.length} selected`;
-}
-
-
-/* =========================================================
-   21. RENDERING: MELDS
-========================================================= */
-
-function renderMelds(player, containerId) {
-
-    const container = $(containerId);
-    container.replaceChildren();
-
-    player.melds.forEach(meld => {
-
-        const wrapper = document.createElement("div");
-
-        wrapper.className = "meld";
-        wrapper.classList.add(meld.type);
-
-        if (meld.completed) {
-            wrapper.classList.add("completed", "buraco");
-        }
-
-        if (meld.completed) {
-            wrapper.classList.add(
-                meld.cards.some(isWild) ? "dirty" : "clean"
-            );
-        }
-
-        wrapper.dataset.meldId = meld.id;
-        wrapper.tabIndex = 0;
-        wrapper.setAttribute("role", "button");
-
-        wrapper.setAttribute(
-            "aria-label",
-            `${meld.type}, ${meld.cards.length} cards. Select to extend.`
-        );
-
-        meld.cards.forEach(card => {
-            wrapper.appendChild(createCardElement(card));
-        });
-
-        wrapper.addEventListener("click", () => {
-
-            if (!requirePlayingTurn()) return;
-
-            game.selectedMeld = meld.id;
-
-            if (game.selectedCards.length > 0) {
-                extendMeld(game.selectedCards, meld.id);
-            } else {
-                setMessage(
-                    "Meld selected. Choose cards from your hand to extend it."
-                );
-
-                renderMelds(
-                    game.players[game.currentPlayer],
-                    "active-meld-list"
-                );
-            }
-        });
-
-        wrapper.addEventListener("keydown", event => {
-            if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                wrapper.click();
-            }
-        });
-
-        if (game.selectedMeld === meld.id) {
-            wrapper.style.outline = "2px solid #dfc47e";
-        }
-
-        container.appendChild(wrapper);
-    });
-}
-
-
-/* =========================================================
-   22. RENDERING: PILES
-========================================================= */
-
-function renderPiles() {
-
-    $("draw-pile-count").textContent =
-        `${game.drawPile.length} cards`;
-
-    $("discard-pile-count").textContent =
-        `${game.discardPile.length} cards`;
-
-    const top = game.discardPile.at(-1);
-    const container = $("discard-top-card");
-
-    container.replaceChildren();
-
-    if (top) {
-        container.appendChild(createCardElement(top));
-    } else {
-        container.textContent = "Empty";
-    }
-
-    $("opponent-hand-count").textContent =
-        `${game.players[otherPlayer(game.currentPlayer)].hand.length}`;
-
-}
-
-
-/* =========================================================
-   23. RENDERING: SCORES AND GAME INFORMATION
-========================================================= */
-
-function renderScores() {
-
-    $("player1-total").textContent = game.players[0].score;
-    $("player2-total").textContent = game.players[1].score;
-
-    $("player1-score").setAttribute(
-        "aria-label",
-        `Player 1 score: ${game.players[0].score}`
-    );
-
-    $("player2-score").setAttribute(
-        "aria-label",
-        `Player 2 score: ${game.players[1].score}`
-    );
-}
-
-
-function renderGameInformation() {
-
-    const player = game.players[game.currentPlayer];
-
-    $("round-indicator").textContent = `Round ${game.round}`;
-    $("current-round").textContent = game.round;
-
-    $("current-player").textContent =
-        playerName(game.currentPlayer);
-
-    $("active-player-name").textContent = player.name;
-
-    $("opponent-name").textContent =
-        playerName(otherPlayer(game.currentPlayer));
-
-    $("draw-status").textContent =
-        game.hasDrawn ? "Drawn" : "Not drawn";
-
-    $("stash-status").textContent =
-        player.stashTaken ? "Taken" : "Available";
-
-    $("opponent-stash-status").textContent =
-        game.players[otherPlayer(game.currentPlayer)].stashTaken
-            ? "Taken"
-            : "Available";
-
-    $("stash-description").textContent =
-        player.stashTaken
-            ? "Your stash has been collected."
-            : "An 11-card stash is available.";
-}
-
-
-/* =========================================================
-   24. RENDERING: ACTION AVAILABILITY
-========================================================= */
-
-function renderActions() {
-
-    const playing = game.phase === "playing" &&
-        game.gameStatus === "playing";
-
-    const player = game.players[game.currentPlayer];
-
-    const selected = game.selectedCards.length;
-
-    $("draw-button").disabled =
-        !playing || game.hasDrawn || game.drawPile.length === 0;
-
-    $("draw-pile-button").disabled =
-        !playing || game.hasDrawn || game.drawPile.length === 0;
-
-    $("take-discard-button").disabled =
-        !playing ||
-        game.hasDrawn ||
-        !canUseTopDiscard(player);
-
-    $("create-meld-button").disabled =
-        !playing || !game.hasDrawn || selected < 3;
-
-    $("extend-meld-button").disabled =
-        !playing ||
-        !game.hasDrawn ||
-        selected < 1 ||
-        !game.selectedMeld;
-
-    $("discard-button").disabled =
-        !playing || !game.hasDrawn || selected !== 1;
-
-    $("clear-selection-button").disabled =
-        !playing || selected === 0;
-
-    $("take-stash-button").disabled =
-        !playing ||
-        player.stashTaken ||
-        player.hand.length !== 0 ||
-        player.stash.length === 0;
-
-    $("take-stash-button").textContent =
-        player.stashTaken ? "Stash Taken" : "Take Stash";
-}
-
-
-/* =========================================================
-   25. CENTRAL RENDERING SYSTEM
-========================================================= */
 
 function renderAll() {
-
-    renderScores();
-    renderGameInformation();
-    renderPiles();
-
-    const player = game.players[game.currentPlayer];
-    const opponent = game.players[otherPlayer(game.currentPlayer)];
-
-    renderMelds(player, "active-meld-list");
-    renderMelds(opponent, "opponent-meld-list");
-
-    if (game.phase === "playing") {
-        renderHand();
-    } else {
-        hidePrivateInformation();
-    }
-
-    renderActions();
+  const v = getPublicView(), cur = v.currentPlayer, live = v.status === 'inRound';
+  const priv = getPrivateView(cur);
+  if (priv) sel = sel.filter(id => priv.hand.some(c => c.id === id)); else { sel = []; selMeld = null; }
+  $('scoreboard').replaceChildren(...v.players.map((p, i) => h('div', { class: 'score' + (live && i === cur ? ' active' : ''), 'aria-current': live && i === cur ? 'true' : null },
+    h('strong', {}, p.name), ` ${p.total} / ${TARGET}`,
+    h('small', {}, ` · ${p.handCount} in hand · stash ${p.stashTaken ? 'taken' : p.stashCount + ' face-down'}`))));
+  $('turn-info').textContent = live ? `Round ${v.round} · ${v.players[cur].name}'s turn` + (v.phase === 'draw' ? ' · draw' : v.phase === 'play' ? ' · meld & discard' : '') : `Round ${v.round}`;
+  $('status').textContent = v.message;
+  $('draw-pile').replaceChildren(h('span', { class: 'card back', 'aria-hidden': 'true' }), h('span', {}, `${v.drawCount} cards`));
+  $('discard-pile').replaceChildren(v.discardTop ? cardEl(v.discardTop, { static: true }) : h('span', { class: 'card empty' }), h('span', {}, `${v.discardCount} cards`));
+  [0, 1].forEach(i => $('melds-' + i).replaceChildren(h('h2', {}, `${v.players[i].name}'s melds`),
+    ...(v.players[i].melds.length ? v.players[i].melds.map(m => meldEl(m, v)) : [h('p', { class: 'muted' }, 'No melds yet')])));
+  const handBox = $('hand');
+  if (priv) {
+    $('hand-title').textContent = `${v.players[cur].name}'s hand (${priv.hand.length})`;
+    $('stash-info').textContent = priv.stashTaken ? 'Stash taken.' : `Stash: ${priv.stashCount} cards, face-down.`;
+    handBox.replaceChildren(...priv.hand.map(c => cardEl(c, { selected: sel.includes(c.id), props: {
+      ...dragProps(c), onclick: () => { sel = sel.includes(c.id) ? sel.filter(x => x !== c.id) : [...sel, c.id]; renderAll(); } } })));
+  } else { $('hand-title').textContent = 'Hand hidden'; $('stash-info').textContent = ''; handBox.replaceChildren(); }
+  $('controls').hidden = !priv;
+  // overlays
+  $('pass-title').textContent = `Pass the device to ${v.players[cur].name}`;
+  $('pass-msg').textContent = v.message;
+  $('btn-reveal').textContent = `I'm ${v.players[cur].name} – show my hand`;
+  if (v.status === 'roundEnd') {
+    $('re-title').textContent = v.roundResult.goneOut === null ? `Round ${v.round} over: draw pile exhausted` : `Round ${v.round} over: ${v.players[v.roundResult.goneOut].name} went out`;
+    $('re-table').replaceChildren(resultsTable(v));
+  }
+  if (v.status === 'gameOver') {
+    $('go-title').textContent = `🏆 ${v.players[v.winner].name} wins the game!`;
+    $('go-table').replaceChildren(resultsTable(v));
+  }
+  setOverlay('pass', live && v.phase === 'handover');
+  setOverlay('round-end', v.status === 'roundEnd');
+  setOverlay('game-over', v.status === 'gameOver');
 }
 
-
-/* =========================================================
-   26. ROUND-END RENDERING
-========================================================= */
-
-function renderRoundResults() {
-
-    const results = game.roundResults;
-
-    if (!results) return;
-
-    const winner = results.winner;
-
-    $("round-winner").textContent =
-        winner === null
-            ? "The round is tied."
-            : `${playerName(winner)} wins the round!`;
-
-    $("player1-round-points").textContent =
-        results.players[0].total;
-
-    $("player2-round-points").textContent =
-        results.players[1].total;
-
-    $("player1-updated-score").textContent =
-        game.players[0].score;
-
-    $("player2-updated-score").textContent =
-        game.players[1].score;
-
-    const breakdown = $("scoring-breakdown");
-    breakdown.replaceChildren();
-
-    results.players.forEach((result, index) => {
-
-        const heading = document.createElement("h3");
-        heading.textContent = playerName(index);
-        breakdown.appendChild(heading);
-
-        const rows = [
-            ["Melded cards", result.meldPoints],
-            ["Buraco bonuses", result.bonusPoints],
-            ["Hand penalties", -result.handPenalty],
-            ["Stash penalties", -result.stashPenalty],
-            ["Round total", result.total]
-        ];
-
-        rows.forEach(([label, value]) => {
-
-            const row = document.createElement("p");
-
-            const name = document.createElement("span");
-            name.textContent = label;
-
-            const points = document.createElement("strong");
-            points.textContent = value > 0 ? `+${value}` : value;
-
-            row.append(name, points);
-            breakdown.appendChild(row);
-        });
-    });
+/* ================= CONTROLLER ================= */
+function run(fn, ...args) {
+  const r = fn(...args);
+  if (r.ok) { sel = []; if (fn !== drawFromPile && fn !== takeDiscardPile) selMeld = null; }
+  renderAll();
 }
-
-
-/* =========================================================
-   27. GAME-OVER RENDERING
-========================================================= */
-
-function renderGameOver() {
-
-    const scores = game.players.map(player => player.score);
-
-    const winner = scores[0] === scores[1]
-        ? null
-        : scores[0] > scores[1] ? 0 : 1;
-
-    $("game-winner").textContent =
-        winner === null
-            ? "The game is tied!"
-            : `${playerName(winner)} wins the game!`;
-
-    $("player1-final-score").textContent = scores[0];
-    $("player2-final-score").textContent = scores[1];
-
-    hideOverlay("round-end-screen");
-    showOverlay("game-over-screen");
+function moveSel(d) {
+  const p = getPrivateView(G.currentPlayer); if (!p) return;
+  const order = p.hand.map(c => c.id).filter(id => sel.includes(id));
+  for (const id of d < 0 ? order : order.reverse()) if (!moveCard(id, d)) break;
+  renderAll();
 }
+function startNewGame() { sel = []; selMeld = null; newGame(); renderAll(); }
 
+$('act-draw').onclick = () => run(drawFromPile);
+$('act-take').onclick = () => run(takeDiscardPile);
+$('act-meld').onclick = () => run(createMeld, sel.slice());
+$('act-extend').onclick = () => run(extendMeld, selMeld, sel.slice());
+$('act-discard').onclick = () => run(discard, sel.length === 1 ? sel[0] : null);
+$('act-clear').onclick = () => { sel = []; selMeld = null; renderAll(); };
+$('mv-left').onclick = () => moveSel(-1);
+$('mv-right').onclick = () => moveSel(1);
+$('sort-suit').onclick = () => { sortHand('suit'); renderAll(); };
+$('sort-rank').onclick = () => { sortHand('rank'); renderAll(); };
+$('btn-reveal').onclick = () => run(revealHand);
+$('btn-next').onclick = () => run(nextRound);
+$('btn-again').onclick = startNewGame;
+$('btn-new').onclick = () => { if (confirm('Start a new game? Current progress will be lost.')) startNewGame(); };
+$('btn-rules').onclick = () => { $('rules').hidden = false; $('rules-close').focus(); };
+$('rules-close').onclick = () => { $('rules').hidden = true; $('btn-rules').focus(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('rules').hidden) $('rules-close').click(); });
+$('hand').addEventListener('dragover', e => e.preventDefault());
+$('hand').addEventListener('drop', e => { e.preventDefault(); reorderHand(e.dataTransfer.getData('text/plain'), 1e9); renderAll(); });
 
-/* =========================================================
-   28. HOW TO PLAY
-========================================================= */
-
-function openRules() {
-    showOverlay("rules-screen");
-    $("close-rules-button").focus();
-}
-
-
-function closeRules() {
-    hideOverlay("rules-screen");
-    $("rules-button").focus();
-}
-
-
-function renderRules() {
-
-    const values = $("card-values-table");
-
-    values.innerHTML = `
-        <p>3–7: 5 points</p>
-        <p>8–K: 10 points</p>
-        <p>Aces: 20 points</p>
-        <p>Twos: 20 points</p>
-        <p>Printed jokers: 50 points</p>
-    `;
-
-    const settings = $("game-rules-settings");
-
-    settings.innerHTML = `
-        <p>Target score: ${CONFIG.targetScore}</p>
-        <p>Initial hand: ${CONFIG.initialHandSize} cards</p>
-        <p>Stash: ${CONFIG.stashSize} cards</p>
-        <p>Decks: ${CONFIG.numberOfDecks}</p>
-        <p>Printed jokers per deck: ${CONFIG.jokersPerDeck}</p>
-        <p>Minimum Buraco: ${CONFIG.minimumBuracoSize} cards</p>
-        <p>Clean Buraco bonus: ${CONFIG.cleanBuracoBonus}</p>
-        <p>Dirty Buraco bonus: ${CONFIG.dirtyBuracoBonus}</p>
-        <p>Going-out bonus: ${CONFIG.goingOutBonus}</p>
-        <p>Discard pickup requires immediate use of its top card.</p>
-        <p>Aces are high only in sequences.</p>
-        <p>Twos and printed jokers are wild cards.</p>
-        <p>Wild cards are limited to one per two natural cards.</p>
-        <p>A player must complete a Buraco and empty their hand and stash to go out.</p>
-    `;
-}
-
-
-/* =========================================================
-   29. EVENT LISTENERS
-========================================================= */
-
-// Draw actions.
-$("draw-button").addEventListener("click", drawFromPile);
-$("draw-pile-button").addEventListener("click", drawFromPile);
-
-// Discard pile.
-$("take-discard-button").addEventListener("click", takeDiscardPile);
-
-// Meld actions.
-$("create-meld-button").addEventListener("click", () => {
-    createMeld([...game.selectedCards]);
-});
-
-$("extend-meld-button").addEventListener("click", () => {
-
-    if (!game.selectedMeld) {
-        setMessage("Select a meld first.", "error");
-        return;
-    }
-
-    extendMeld(
-        [...game.selectedCards],
-        game.selectedMeld
-    );
-});
-
-// Discard.
-$("discard-button").addEventListener("click", discardSelectedCard);
-
-// Selection.
-$("clear-selection-button").addEventListener("click", clearSelection);
-
-// Stash.
-$("take-stash-button").addEventListener("click", takeStash);
-
-// Pass-and-play.
-$("reveal-hand-button").addEventListener("click", revealNextHand);
-
-// Rules.
-$("rules-button").addEventListener("click", openRules);
-$("close-rules-button").addEventListener("click", closeRules);
-$("close-rules-footer-button").addEventListener("click", closeRules);
-
-// Round management.
-$("next-round-button").addEventListener("click", nextRound);
-
-// New game.
-$("new-game-button").addEventListener("click", newGame);
-$("restart-game-button").addEventListener("click", newGame);
-
-
-/* =========================================================
-   30. INITIALIZATION
-========================================================= */
-
-function initializeGame() {
-
-    renderRules();
-
-    // The initial game begins with a new-game prompt.
-    game.phase = "idle";
-    game.gameStatus = "not-started";
-    game.roundStatus = "not-started";
-
-    setMessage("Press New Game to begin.");
-
-    renderScores();
-    renderActions();
-    renderPiles();
-
-    $("current-player").textContent = "Not started";
-    $("active-player-name").textContent = "Player 1";
-
-    hidePrivateInformation();
-
-    hideOverlay("pass-screen");
-    hideOverlay("round-end-screen");
-    hideOverlay("game-over-screen");
-    hideOverlay("rules-screen");
-}
-
-// Start the application.
-initializeGame();
+startNewGame();
