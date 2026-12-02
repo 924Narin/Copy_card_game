@@ -278,8 +278,17 @@ function moveCard(cardId, delta) {
 }
 function sortHand(mode) {
   if (!canArrange()) return false;
-  const k = id => { const c = CARDS[id], s = c.suit ? SUITS.indexOf(c.suit) : 4, r = c.rank === 'JOKER' ? 99 : rankPos(c.rank); return mode === 'suit' ? s * 100 + r : r * 10 + s; };
-  me().hand.sort((a, b) => k(a) - k(b)); return true;
+
+  const suitOrder = ['H', 'C', 'D', 'S'];
+  const k = id => {
+    const c = CARDS[id];
+    const s = c.suit ? suitOrder.indexOf(c.suit) : 4;
+    const r = c.rank === 'JOKER' ? 99 : rankPos(c.rank);
+    return mode === 'suit' ? s * 100 + r : r * 10 + s;
+  };
+
+  me().hand.sort((a, b) => k(a) - k(b));
+  return true;
 }
 
 /* ================= VIEW ================= */
